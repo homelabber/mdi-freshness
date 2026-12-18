@@ -308,8 +308,8 @@
         "identifier": "accountSid"
       }
     ],
-    "description": "An RMM or tunnelling tool ran on a domain controller and NTDS.dit or registry-hive extraction followed within 24 hours. Microsoft Threat Intelligence reports this ordering for Storm-2570 (Sep 2026) and Storm-1175 (Apr 2026).",
-    "recommendedActions": "Isolate the DC from the internet, remove the unsanctioned RMM/tunnel, treat all domain credentials as exposed, and plan a double krbtgt reset."
+    "description": "An RMM or tunnelling tool ran on a domain controller and NTDS.dit or registry-hive extraction followed within 24 hours. Microsoft Threat Intelligence reports this ordering for Storm-2570 (Sep 2026) and Storm-1175 (Apr 2026). The RmmInstances column shows which ScreenConnect instance or relay was used; SCKit (Nov 2026) installs a second client that reports to the attacker's own instance.",
+    "recommendedActions": "Isolate the DC from the internet, remove the unsanctioned RMM/tunnel (check for more than one ScreenConnect instance), treat all domain credentials as exposed, and plan a double krbtgt reset."
   },
   {
     "file": "14-hit-and-run-scheduled-task-on-dc.kql",
@@ -377,15 +377,16 @@
     "recommendedActions": "Confirm the reset with the account owner and resetter, disable the account if unconfirmed, and review the resetter's other recent activity."
   },
   {
-    "file": "17-remote-exec-into-entra-connect.kql",
+    "file": "17-remote-exec-into-dc-or-entra-connect.kql",
     "deploy": true,
-    "displayName": "AD Sequence 17 - Impacket-style remote execution on an Entra Connect server",
+    "displayName": "AD Sequence 17 - Impacket-style remote execution on a DC or Entra Connect server",
     "severity": "high",
     "category": "LateralMovement",
     "mitreTechniques": [
       "T1047",
       "T1053.005",
       "T1569.002",
+      "T1021.003",
       "T1021.006"
     ],
     "period": "1H",
@@ -399,8 +400,8 @@
         "identifier": "accountSid"
       }
     ],
-    "description": "wmiexec/atexec/psexec/smbexec-style execution was observed on an Entra Connect or Cloud Sync server. Microsoft Threat Intelligence reports these servers as targets in the Apr 2026 and Mar 2026 posts.",
-    "recommendedActions": "Treat as Tier 0: isolate, rotate the AD DS connector and Entra sync accounts, and review Entra sign-ins from the sync identity."
+    "description": "wmiexec/atexec/psexec/smbexec/DCOM-style execution, or a WinRM shell from a non-approved account, was observed on a domain controller or an Entra Connect / Cloud Sync server. Microsoft Threat Intelligence reports these servers as targets in the Apr 2026 and Mar 2026 posts. Also stands in for the MDI \"Remote code execution attempt\" alert retired in Nov 2026.",
+    "recommendedActions": "Treat as Tier 0: confirm the session with the account owner, isolate the server if unconfirmed, review what was executed, and rotate the account used. On Entra Connect also rotate the AD DS connector and Entra sync accounts and review sign-ins from the sync identity."
   },
   {
     "file": "18-defender-tamper-on-dc-then-mass-deploy.kql",
@@ -431,13 +432,14 @@
   {
     "file": "19-helpdesk-remote-session-to-tier0-winrm.kql",
     "deploy": true,
-    "displayName": "AD Sequence 19 - Remote-support session followed by AD recon or WinRM to Tier 0",
+    "displayName": "AD Sequence 19 - Remote-support session followed by AD recon, AD CS access or WinRM to Tier 0",
     "severity": "medium",
     "category": "Discovery",
     "mitreTechniques": [
       "T1219",
       "T1087.002",
-      "T1021.006"
+      "T1021.006",
+      "T1649"
     ],
     "period": "1H",
     "impactedAssets": [
@@ -450,7 +452,47 @@
         "identifier": "accountName"
       }
     ],
-    "description": "Quick Assist, a silent MSI from PowerShell, or Node.js from AppData ran on a workstation, followed within 4 hours by domain discovery or WinRM to a DC/Tier-0 host. Microsoft Threat Intelligence reports this chain in the Sep 2026 Teams IT-support impersonation campaign.",
-    "recommendedActions": "Contact the user out of band to confirm the support session, end any Quick Assist sessions, and reset the user's credentials if unconfirmed."
+    "description": "Quick Assist, a silent MSI from PowerShell, or a portable Node/Bun/Python/Java runtime from a user-profile folder ran on a workstation, followed within 4 hours by domain or AD CS discovery, LDAPS to a DC, AD CS Web Enrollment, or WinRM to a Tier-0 host. Microsoft Threat Intelligence reports this chain in the Sep 2026 Teams IT-support campaign and the Oct 2026 ESC1/ESC8 intrusions.",
+    "recommendedActions": "Contact the user out of band to confirm the support session, end any Quick Assist sessions, isolate the workstation if unconfirmed, and check for related MDI AD CS alerts and recently issued certificates for privileged or DC accounts (revoke them; a password reset does not invalidate a certificate)."
+  },
+  {
+    "file": "24-smsa-link-hijack-cve-2026-118148.kql",
+    "deploy": true,
+    "displayName": "AD Visibility 24 - Managed service account link hijack (CVE-2026-118148)",
+    "severity": "high",
+    "category": "PrivilegeEscalation",
+    "mitreTechniques": [
+      "T1098",
+      "T1558"
+    ],
+    "period": "1H",
+    "impactedAssets": [
+      {
+        "type": "user",
+        "identifier": "accountName"
+      }
+    ],
+    "description": "msDS-HostServiceAccount was written by a non-approved account, or an SPN changed shortly after the same account renamed or created a computer. This matches the standalone managed service account link hijack fixed on Nov 10 2026 (CVE-2026-118148), which has a public proof of concept since Dec 3 2026.",
+    "recommendedActions": "Confirm DCs have the Nov 10 2026 or later update. Check the affected sMSA and computer objects, restore the moved SPN, remove the attacker-controlled link, and review who holds Create Computer objects or write access to msDS-HostServiceAccount."
+  },
+  {
+    "file": "25-rc4-explicitly-enabled.kql",
+    "deploy": true,
+    "displayName": "AD Visibility 25 - RC4 explicitly re-enabled on an account",
+    "severity": "medium",
+    "category": "DefenseEvasion",
+    "mitreTechniques": [
+      "T1562",
+      "T1558.003"
+    ],
+    "period": "1H",
+    "impactedAssets": [
+      {
+        "type": "user",
+        "identifier": "accountName"
+      }
+    ],
+    "description": "msDS-SupportedEncryptionTypes was changed to allow RC4 on an account that did not allow it before. Since the July 2026 Kerberos hardening (CVE-2026-20833) DCs default to AES, so an explicit RC4 opt-in is either a documented exception or a step toward RC4 Kerberoasting.",
+    "recommendedActions": "Confirm the change with the service owner. If there is no documented RC4 dependency, revert the value to AES-only (0x18) and check for Kerberoasting alerts against the account."
   }
 ]

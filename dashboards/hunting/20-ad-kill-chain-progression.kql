@@ -1,6 +1,8 @@
-// Dashboard tile for sequences 13-19: accounts that progressed through 3+ AD attack stages within a 7-day window
+// Dashboard tile for sequences 13-19 and 24: accounts that progressed through 3+ AD attack stages within a 7-day window
 // Source: Microsoft Threat Intelligence GPO-ransomware case (Mar 2026) - recon, credential reset, group change,
 // GPO edit and DC remote logon by the same identity, spread over days so no single step looks alarming.
+// Dec 2026: adds MDI's own AD CS / certificate alerts (ESC1/ESC8/ESC11, PKINIT, Certighost; Oct 2026) as stage 6,
+// following the Oct 30 2026 help-desk-to-AD CS intrusions.
 let ExtraDCs = dynamic([]);   // TUNE: optional short host names of DCs
 let DCs = IdentityLogonEvents
     | where Timestamp > ago(7d) and Protocol in~ ("Kerberos", "Ntlm") and isnotempty(DestinationDeviceName)
@@ -27,7 +29,13 @@ let DcLogon = DeviceLogonEvents
     | where ShortName in (DCs) and isnotempty(AccountName) and not(AccountName endswith "$")
     | where LogonType == "RemoteInteractive" or InitiatingProcessFileName in~ ("wsmprovhost.exe", "wmiprvse.exe", "services.exe")
     | project Timestamp, AccountName = tolower(AccountName), Stage = "5 Remote logon to a DC";
-union Recon, Directory, DcLogon
+let AdcsAlert = AlertInfo
+    | where Timestamp > ago(30d) and ServiceSource == "Microsoft Defender for Identity"
+    | where Title has_any ("Certificate", "AD CS", "PKINIT", "Certighost")
+    | join kind=inner (AlertEvidence | where Timestamp > ago(30d) and EntityType == "User" and isnotempty(AccountName)
+        | project AlertId, AccountName) on AlertId
+    | project Timestamp, AccountName = tolower(AccountName), Stage = "6 MDI AD CS alert";
+union Recon, Directory, DcLogon, AdcsAlert
 | summarize Stages = make_set(Stage), StageCount = dcount(Stage), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Events = count()
     by AccountName, Week = bin(Timestamp, 7d)
 | where StageCount >= 3

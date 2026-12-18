@@ -1,0 +1,22 @@
+// Dashboard tile: which DCs and identity servers send Defender for Endpoint telemetry
+// Since Oct 2026, MDI sensor v3.x can be activated without Defender for Endpoint. MDI alerts still work on those
+// servers, but DeviceProcessEvents/DeviceNetworkEvents stay empty, so sequences 13, 14, 17, 18 and 19 can't fire
+// there. MDI also retired "Suspected identity theft (pass-the-hash)" in Nov 2026 in favour of MDE coverage.
+let ExtraDCs = dynamic([]);   // TUNE: optional short host names of DCs
+let ExtraIdentityServers = dynamic([]);   // TUNE: short host names of AD CS, AD FS and Entra Connect servers
+let IdentityServers = IdentityLogonEvents
+    | where Timestamp > ago(7d) and Protocol in~ ("Kerberos", "Ntlm") and isnotempty(DestinationDeviceName)
+    | summarize MdiLastSeen = max(Timestamp) by Host = tolower(tostring(split(DestinationDeviceName, ".")[0]))
+    | extend Role = "Domain controller"
+    | union (print Host = ExtraDCs | mv-expand Host to typeof(string) | extend Host = tolower(Host), Role = "Domain controller")
+    | union (print Host = ExtraIdentityServers | mv-expand Host to typeof(string) | extend Host = tolower(Host), Role = "Identity server")
+    | summarize MdiLastSeen = max(MdiLastSeen), Role = take_any(Role) by Host;
+let Mde = DeviceInfo
+    | where Timestamp > ago(7d)
+    | summarize arg_max(Timestamp, OnboardingStatus, SensorHealthState, OSVersion) by Host = tolower(tostring(split(DeviceName, ".")[0]))
+    | project Host, MdeLastSeen = Timestamp, OnboardingStatus, SensorHealthState, OSVersion;
+IdentityServers
+| join kind=leftouter Mde on Host
+| extend MdeTelemetry = iff(isnotempty(MdeLastSeen) and MdeLastSeen > ago(1d) and OnboardingStatus == "Onboarded", "Yes", "No")
+| project Host, Role, MdeTelemetry, MdeLastSeen, OnboardingStatus, SensorHealthState, OSVersion, MdiLastSeen
+| order by MdeTelemetry asc, Host asc

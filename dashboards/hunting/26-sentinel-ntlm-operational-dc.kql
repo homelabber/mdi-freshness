@@ -1,0 +1,16 @@
+// SENTINEL ONLY - Enhanced NTLM auditing on domain controllers (Microsoft-Windows-NTLM/Operational, events 4020-4033)
+// Source: Microsoft, Oct 2026 update - blocks NTLMv1-derived credentials (BlockNtlmv1SSO) by default and backports the
+// enhanced NTLM auditing to Server 2019/2022 DCs (Server 2025 had it since July 2025). Complements posture tiles 3
+// and 11b: shows which clients, accounts and servers still use NTLM, including MS-CHAPv2 (VPN/RADIUS) dependencies.
+// Collect the DCs' Microsoft-Windows-NTLM/Operational log with the Azure Monitor Agent; the default log size is 1 MB.
+Event
+| where TimeGenerated > ago(30d)
+| where EventLog == "Microsoft-Windows-NTLM/Operational" and EventID between (4020 .. 4033)
+| extend Account = extract(@"(?i)(?:User|Account)(?: Name)?:\s*([^\r\n]+)", 1, RenderedDescription),
+    Client = extract(@"(?i)(?:Client|Workstation)(?: Name)?:\s*([^\r\n]+)", 1, RenderedDescription),
+    Target = extract(@"(?i)(?:Server|Target)(?: Name)?:\s*([^\r\n]+)", 1, RenderedDescription),
+    NtlmV1 = RenderedDescription has_any ("NTLMv1", "NTLM V1", "LM ")
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), DCs = make_set(Computer, 10),
+    Accounts = make_set(Account, 10), Targets = make_set(Target, 10), AnyNtlmV1 = max(toint(NtlmV1))
+    by EventID, Client
+| order by AnyNtlmV1 desc, Events desc

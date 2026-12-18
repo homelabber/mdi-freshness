@@ -1,8 +1,13 @@
-// AD Sequence 19 - Fake "IT support" remote session on a workstation, then AD recon or WinRM to a DC/CA within 4h
+// AD Sequence 19 - Fake "IT support" remote session on a workstation, then AD recon, LDAPS/AD CS or WinRM to Tier 0 within 4h
 // Source: Microsoft Threat Intelligence - Teams IT-support impersonation campaign (Sep 2026): Quick Assist or a
 // silently installed MSI/Node payload gives hands-on access, followed by domain discovery and WinRM to Tier 0.
+// Dec 2026: the Oct 30 2026 ESC1/ESC8 post shows the same entry staging portable Python, Bun or Java runtimes
+// (often renamed) in a user-profile folder, then LDAPS to DCs and requests to AD CS Web Enrollment. MDI's
+// ESC1/ESC8 alerts cover the certificate abuse itself; this rule ties it back to the remote session that started it.
 let ExtraDCs = dynamic([]);   // TUNE: optional short host names of DCs
 let TierZeroExtra = dynamic([]);   // TUNE: IPs of other Tier-0 hosts (CAs, AD FS, Entra Connect, PAWs)
+let CertAuthorities = dynamic([]);   // TUNE: IPs of AD CS servers that run Web Enrollment (/certsrv)
+let Runtimes = dynamic(["node.exe", "bun.exe", "python.exe", "pythonw.exe", "java.exe", "javaw.exe"]);
 let DcIps = IdentityLogonEvents
     | where Timestamp > ago(7d) and Protocol in~ ("Kerberos", "Ntlm") and isnotempty(DestinationIPAddress)
     | summarize by Ip = DestinationIPAddress
@@ -15,7 +20,8 @@ let Entry = DeviceProcessEvents
     | where Timestamp > ago(5h)
     | where FileName =~ "quickassist.exe"
         or (FileName =~ "msiexec.exe" and ProcessCommandLine has_any ("/qn", "/quiet") and InitiatingProcessFileName in~ ("powershell.exe", "pwsh.exe", "cmd.exe"))
-        or (FileName =~ "node.exe" and FolderPath has @"\AppData\")
+        or ((tolower(FileName) in (Runtimes) or tolower(ProcessVersionInfoOriginalFileName) in (Runtimes))
+            and FolderPath has @"\Users\" and FolderPath has_any (@"\AppData\", @"\Downloads\", @"\KB"))
     | extend ShortName = tolower(tostring(split(DeviceName, ".")[0]))
     | where not(ShortName in (DcNames))
     | summarize EntryTime = min(Timestamp), EntryEvidence = make_set(strcat(FileName, " ", ProcessCommandLine), 5) by DeviceId;
@@ -23,16 +29,22 @@ let Recon = DeviceProcessEvents
     | where Timestamp > ago(1h)
     | where (FileName in~ ("net.exe", "net1.exe") and ProcessCommandLine has "/domain")
         or (FileName =~ "nltest.exe" and ProcessCommandLine has_any ("/dclist", "/domain_trusts", "/dsgetdc"))
-        or (FileName in~ ("powershell.exe", "pwsh.exe") and ProcessCommandLine has_any ("[adsisearcher]", "[adsi]", "DirectorySearcher", "Get-ADUser", "Get-ADGroupMember", "Get-ADComputer"))
+        or (FileName =~ "certutil.exe" and ProcessCommandLine has_any ("-config", "-catemplates", "-template", "-ca"))
+        or (FileName in~ ("powershell.exe", "pwsh.exe") and ProcessCommandLine has_any ("[adsisearcher]", "[adsi]", "DirectorySearcher", "Get-ADUser", "Get-ADGroupMember", "Get-ADComputer", "pKICertificateTemplate"))
     | project Timestamp, ReportId, DeviceId, DeviceName, AccountName, AccountDomain, Stage2 = "AD recon", Stage2Detail = ProcessCommandLine;
-let WinRm = DeviceNetworkEvents
+let Network = DeviceNetworkEvents
     | where Timestamp > ago(1h)
-    | where RemotePort in (5985, 5986) and ActionType in ("ConnectionSuccess", "ConnectionAttempt")
-    | where RemoteIP in (DcIps)
+    | where ActionType in ("ConnectionSuccess", "ConnectionAttempt")
+    | extend Stage2 = case(
+        RemotePort in (5985, 5986) and RemoteIP in (DcIps), "WinRM to Tier 0",
+        RemotePort == 636 and RemoteIP in (DcIps) and not(InitiatingProcessFolderPath has_any (@"\Windows\System32\", @"\Program Files")), "LDAPS to a DC from a non-system process",
+        RemotePort in (80, 443) and (RemoteIP in (CertAuthorities) or RemoteUrl has "/certsrv"), "AD CS Web Enrollment",
+        "")
+    | where isnotempty(Stage2)
     | project Timestamp, ReportId, DeviceId, DeviceName, AccountName = InitiatingProcessAccountName,
-        AccountDomain = InitiatingProcessAccountDomain, Stage2 = "WinRM to Tier 0",
-        Stage2Detail = strcat(RemoteIP, ":", RemotePort, " ", InitiatingProcessCommandLine);
-union Recon, WinRm
+        AccountDomain = InitiatingProcessAccountDomain, Stage2,
+        Stage2Detail = strcat(RemoteIP, ":", RemotePort, " ", InitiatingProcessFileName, " ", InitiatingProcessCommandLine);
+union Recon, Network
 | join kind=inner Entry on DeviceId
 | where Timestamp between (EntryTime .. (EntryTime + 4h))
 | project Timestamp, ReportId, DeviceId, DeviceName, AccountName, AccountDomain, Stage2, Stage2Detail, EntryTime, EntryEvidence

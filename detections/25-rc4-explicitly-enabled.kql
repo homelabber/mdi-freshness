@@ -1,0 +1,21 @@
+// AD Visibility 25 - RC4 explicitly re-enabled on an account (msDS-SupportedEncryptionTypes)
+// Source: Microsoft KB5073381 / CVE-2026-20833. Since the April 2026 update, DCs treat accounts without an explicit
+// msDS-SupportedEncryptionTypes as AES-only, and since July 2026 that can't be rolled back. Turning the RC4 bit (0x4)
+// back on is now the only way an account gets RC4 tickets - which is also what a targeted-Kerberoasting attacker wants.
+let ApprovedRc4Accounts = dynamic([]);   // TUNE: service accounts with a documented RC4 exception (sAMAccountName or UPN)
+IdentityDirectoryEvents
+| where Timestamp > ago(1h) and ActionType has "Encryption"
+| extend AFd = todynamic(AdditionalFields)
+| mv-apply kv = AFd on (
+    extend k = tostring(bag_keys(kv)[0]), v = tostring(kv[tostring(bag_keys(kv)[0])])
+    | summarize NewValue = take_anyif(v, k matches regex @"(?i)^\s*TO\b"), OldValue = take_anyif(v, k matches regex @"(?i)^\s*FROM\b")
+  )
+| extend NewInt = toint(NewValue), OldInt = toint(OldValue)
+| extend NewHasRc4 = (isnotnull(NewInt) and binary_and(NewInt, 4) != 0) or NewValue has "RC4",
+    OldHasRc4 = (isnotnull(OldInt) and binary_and(OldInt, 4) != 0) or OldValue has "RC4"
+| where NewHasRc4 and not(OldHasRc4)
+| extend TargetSam = tolower(tostring(split(TargetAccountUpn, "@")[0]))
+| where not(TargetSam in~ (ApprovedRc4Accounts) or TargetAccountUpn in~ (ApprovedRc4Accounts) or TargetDeviceName in~ (ApprovedRc4Accounts))
+| extend RC4Only = (isnotnull(NewInt) and binary_and(NewInt, 24) == 0) or (NewValue has "RC4" and not(NewValue has "AES"))
+| project Timestamp, ReportId, ActionType, AccountName, AccountDomain, AccountUpn, TargetAccountUpn, TargetDeviceName,
+    OldValue, NewValue, RC4Only, DeviceName, AdditionalFields

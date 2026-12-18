@@ -1,5 +1,6 @@
 // Dashboard tile for sequence 13: RMM and tunnelling tools seen on DCs and Entra Connect servers
-// Source: Microsoft Threat Intelligence - Storm-2570 (Sep 2026), Storm-1175 (Apr 2026)
+// Source: Microsoft Threat Intelligence - Storm-2570 (Sep 2026), Storm-1175 (Apr 2026), SCKit (Nov 2026)
+// Instance = ScreenConnect client ID or relay host. More than one instance on a host is the SCKit tell.
 let ExtraDCs = dynamic([]);   // TUNE: optional short host names of DCs
 let RmmTools = dynamic(["meshagent", "meshcentral", "atera", "splashtop", "ninjarmm", "screenconnect", "anydesk",
     "simplehelp", "remote access.exe", "level.exe", "dwagent", "remotely", "cloudflared", "ngrok", "tacticalrmm", "rustdesk"]);
@@ -14,6 +15,9 @@ DeviceProcessEvents
 | extend Host = tolower(tostring(split(DeviceName, ".")[0]))
 | where Host in (Tier0)
 | where FileName has_any (RmmTools) or ProcessCommandLine has_any (RmmTools)
+| extend Instance = coalesce(extract(@"(?i)ScreenConnect Client \(([0-9a-f]+)\)", 1, strcat(FolderPath, " ", ProcessCommandLine)),
+    extract(@"(?i)[?&]h=([^&""\s]+)", 1, ProcessCommandLine))
 | summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Executions = count(), Accounts = make_set(AccountName, 5),
-    SampleCommandLine = take_any(ProcessCommandLine) by DeviceName, FileName
-| order by FirstSeen desc
+    Instances = make_set(Instance, 5), SampleCommandLine = take_any(ProcessCommandLine) by DeviceName, FileName
+| extend MultipleInstances = array_length(Instances) > 1
+| order by MultipleInstances desc, FirstSeen desc

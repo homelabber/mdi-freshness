@@ -5,8 +5,11 @@
 
 .DESCRIPTION
   Reads detections\rules.json and the matching .kql files. Rules are created DISABLED unless -Enable
-  is passed, so they can be reviewed in the Defender portal first. Rules whose display name already
-  exists are skipped. Use -WhatIf to print the request bodies without calling Graph.
+  is passed, so they can be reviewed in the Defender portal first. Existing rules are matched by their rule
+  number ("AD Visibility 17", "AD Sequence 17" and the older "AD Gap 17" all count as rule 17), so renamed
+  rules are not duplicated. Existing rules are skipped unless -UpdateExisting is passed, which PATCHes their
+  name, query and alert template in place (their enabled/disabled state is kept unless -Enable is also passed).
+  Use -WhatIf to print the request bodies without calling Graph.
 
   Requires the Microsoft.Graph.Authentication module and the CustomDetection.ReadWrite.All permission.
 
@@ -14,11 +17,13 @@
   .\Deploy-CustomDetections.ps1 -WhatIf
   .\Deploy-CustomDetections.ps1
   .\Deploy-CustomDetections.ps1 -Enable -IncludeOptional
+  .\Deploy-CustomDetections.ps1 -UpdateExisting -IncludeOptional
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$Enable,
     [switch]$IncludeOptional,
+    [switch]$UpdateExisting,
     [string]$TenantId
 )
 
@@ -29,7 +34,11 @@ $endpoint = 'https://graph.microsoft.com/beta/security/rules/detectionRules'
 
 $selected = @($rules | Where-Object { $_.deploy -or $IncludeOptional })
 
-$existing = @()
+function Get-RuleKey([string]$name) {
+    if ($name -match '^AD (?:Visibility|Sequence|Gap) (\w+) - ') { $Matches[1].ToLowerInvariant() }
+}
+
+$existing = @{}
 if (-not $WhatIfPreference) {
     if (-not (Get-MgContext)) {
         $connect = @{ Scopes = 'CustomDetection.ReadWrite.All'; NoWelcome = $true }
@@ -39,7 +48,10 @@ if (-not $WhatIfPreference) {
     $uri = $endpoint
     while ($uri) {
         $page = Invoke-MgGraphRequest -Method GET -Uri $uri
-        $existing += $page.value | ForEach-Object { $_.displayName }
+        foreach ($v in $page.value) {
+            $key = Get-RuleKey $v.displayName
+            if ($key) { $existing[$key] = $v }
+        }
         $uri = $page.'@odata.nextLink'
     }
 }
@@ -52,8 +64,10 @@ foreach ($rule in $selected) {
         Write-Warning "$($rule.displayName): placeholder list(s) still empty: $($untuned -join ', '). Edit $($rule.file) before enabling."
     }
 
-    if ($rule.displayName -in $existing) {
-        Write-Host "SKIP (exists): $($rule.displayName)"
+    $ruleKey = Get-RuleKey $rule.displayName
+    $current = if ($ruleKey) { $existing[$ruleKey] }
+    if ($current -and -not $UpdateExisting) {
+        Write-Host "SKIP (exists as '$($current.displayName)'): $($rule.displayName). Use -UpdateExisting to update it."
         continue
     }
 
@@ -64,7 +78,7 @@ foreach ($rule in $selected) {
         }
     }
 
-    $body = @{
+    $body = [ordered]@{
         displayName     = $rule.displayName
         isEnabled       = [bool]$Enable
         queryCondition  = @{ queryText = $query }
@@ -82,7 +96,17 @@ foreach ($rule in $selected) {
             organizationalScope = $null
             responseActions     = @()
         }
-    } | ConvertTo-Json -Depth 10
+    }
+    if ($current -and -not $Enable) { $body.Remove('isEnabled') }
+    $body = $body | ConvertTo-Json -Depth 10
+
+    if ($current) {
+        if ($PSCmdlet.ShouldProcess($current.displayName, 'Update custom detection rule')) {
+            Invoke-MgGraphRequest -Method PATCH -Uri "$endpoint/$($current.id)" -Body $body -ContentType 'application/json' | Out-Null
+            Write-Host "UPDATED: $($current.displayName) -> $($rule.displayName) (id $($current.id))"
+        }
+        continue
+    }
 
     if ($PSCmdlet.ShouldProcess($rule.displayName, 'Create custom detection rule')) {
         $created = Invoke-MgGraphRequest -Method POST -Uri $endpoint -Body $body -ContentType 'application/json'

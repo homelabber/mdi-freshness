@@ -1,8 +1,10 @@
 // AD Sequence 13 - RMM or tunnel tool lands on a DC, then NTDS.dit / hive extraction follows within 24h
 // Source: Microsoft Threat Intelligence - Storm-2570 (Sep 2026) and Storm-1175/Medusa (Apr 2026) both stage
 // RMM/tunnelling tools on DCs before credential-database theft. Alerts on the second step; the first step adds context.
+// Dec 2026 (SCKit, Nov 2026): attackers push a second ScreenConnect client that reports to their own instance, so
+// approval is keyed on the instance/relay string in the command line, not on the product name.
 let ExtraDCs = dynamic([]);   // TUNE: optional short host names of DCs
-let ApprovedRmm = dynamic([]);   // TUNE: RMM/tunnel binaries sanctioned on DCs, e.g. "screenconnect.clientservice.exe"
+let ApprovedRmm = dynamic([]);   // TUNE: instance IDs or relay hosts of sanctioned RMM, e.g. "instance-abc-relay.screenconnect.com", "3f1c2a9b7d5e4c10"
 let RmmTools = dynamic(["meshagent", "meshcentral", "atera", "splashtop", "ninjarmm", "screenconnect", "anydesk",
     "simplehelp", "remote access.exe", "level.exe", "dwagent", "remotely", "cloudflared", "ngrok", "tacticalrmm", "rustdesk"]);
 let DCs = IdentityLogonEvents
@@ -14,8 +16,13 @@ let Rmm = DeviceProcessEvents
     | extend ShortName = tolower(tostring(split(DeviceName, ".")[0]))
     | where ShortName in (DCs)
     | where FileName has_any (RmmTools) or ProcessCommandLine has_any (RmmTools)
-    | where not(tolower(FileName) in (ApprovedRmm))
-    | summarize RmmFirstSeen = min(Timestamp), RmmTools = make_set(FileName, 10), RmmCommandLines = make_set(ProcessCommandLine, 5)
+        or (FileName =~ "msiexec.exe" and ProcessCommandLine has "ClientSetup.msi")
+        or (FileName =~ "curl.exe" and ProcessCommandLine has "ClientSetup.msi")
+    | extend Instance = coalesce(extract(@"(?i)ScreenConnect Client \(([0-9a-f]+)\)", 1, strcat(FolderPath, " ", ProcessCommandLine)),
+        extract(@"(?i)[?&]h=([^&""\s]+)", 1, ProcessCommandLine))
+    | where not(ProcessCommandLine has_any (ApprovedRmm) or FolderPath has_any (ApprovedRmm))
+    | summarize RmmFirstSeen = min(Timestamp), RmmTools = make_set(FileName, 10), RmmInstances = make_set(Instance, 5),
+        RmmCommandLines = make_set(ProcessCommandLine, 5)
         by DeviceId;
 let Extraction = DeviceProcessEvents
     | where Timestamp > ago(1h)
@@ -27,4 +34,4 @@ Extraction
 | join kind=inner Rmm on DeviceId
 | where Timestamp between (RmmFirstSeen .. (RmmFirstSeen + 24h))
 | project Timestamp, ReportId, DeviceId, DeviceName, AccountName, AccountDomain, AccountSid, FileName, ProcessCommandLine,
-    InitiatingProcessFileName, RmmFirstSeen, RmmTools, RmmCommandLines
+    InitiatingProcessFileName, RmmFirstSeen, RmmTools, RmmInstances, RmmCommandLines

@@ -1,0 +1,16 @@
+// SENTINEL ONLY - Kerberos KDC RC4 events (KDCSVC 201-209) from domain controllers' System log
+// Source: Microsoft KB5073381 / CVE-2026-20833 (RC4 hardening; enforced since July 2026). These events are not in
+// MDI/MDE tables. Collect the DCs' System log (Kerberos-Key-Distribution-Center source) with the Azure Monitor Agent
+// into the Event table. Event 205 = an explicit insecure (RC4) configuration; 201-209 = clients or services that
+// still ask for RC4 and will fail or already fail under enforcement.
+Event
+| where TimeGenerated > ago(30d)
+| where EventLog == "System" and Source has_any ("Kerberos-Key-Distribution-Center", "KDCSVC")
+| where EventID between (201 .. 209)
+| extend Account = extract(@"(?i)Account Name:\s*([^\r\n]+)", 1, RenderedDescription),
+    Service = extract(@"(?i)Service Name:\s*([^\r\n]+)", 1, RenderedDescription),
+    Client = extract(@"(?i)Client (?:Address|IP)[^:]*:\s*([^\r\n]+)", 1, RenderedDescription)
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), DCs = make_set(Computer, 10),
+    Clients = make_set(Client, 10), Sample = take_any(RenderedDescription)
+    by EventID, Account, Service
+| order by Events desc

@@ -2,7 +2,7 @@
 
 MDI already alerts on the classics (DCSync, Golden Ticket, Kerberoasting, NTLM relay, password spray and friends). This document adds a second lens: custom detections and dashboards built on the **same telemetry MDI and Defender for Endpoint already collect**, tuned to techniques disclosed in 2026 and to the multi-step sequences Microsoft Threat Intelligence has reported. Think of it as extra cameras in rooms MDI already watches, not a replacement for the security system.
 
-**Scope:** On-premises AD tradecraft observed or disclosed **Feb–Oct 2026**, mapped against the current MDI alert catalog (classic + XDR-format, `alerts-overview`, Oct 2026), restricted to items where MDI (sensor v3.x) or the MDE agent on DCs already emits telemetry into Advanced Hunting.
+**Scope:** On-premises AD tradecraft observed or disclosed **Feb–Dec 2026**, mapped against the current MDI alert catalog (classic + XDR-format, `alerts-overview`, Dec 2026), restricted to items where MDI (sensor v3.x) or the MDE agent on DCs already emits telemetry into Advanced Hunting.
 
 > ⚠️ MDI is not an audit log. `ActionType` strings and `AdditionalFields` keys vary by sensor version and are not fully documented. Run **Query 0** first and adjust string matches to what your tenant actually emits. Every query below is written to be tolerant (`has`/`contains`) rather than exact.
 
@@ -27,7 +27,9 @@ MDI already alerts on the classics (DCSync, Golden Ticket, Kerberoasting, NTLM r
 
 **Out of scope – outside what the sensors record (noted, not built):** Timeroasting (unauthenticated NTP/MS-SNTP – not captured), Silver tickets (no TGS on the DC by design; only indirect PAC-validation signals), GPP `cpassword` reads from SYSVOL (MDI doesn’t log SMB file reads; MDE only sees tooling on the source host).
 
-Already handled by built-in MDI alerts (deliberately not duplicated): Certighost CVE-2026-54121, BadSuccessor/dMSA, Golden gMSA, ESC1/8/11/15, shadow credentials, DCSync, NetSync, diamond ticket, CVE-2025-33073.
+Already handled by built-in MDI alerts (deliberately not duplicated): Certighost CVE-2026-54121, BadSuccessor/dMSA, Golden gMSA, ESC1/8/11/15, suspicious AD CS certificate requests, CA certificate and private-key theft, suspicious PKINIT (AS-REQ), suspicious Kerberos ticket authorization data, DPAPI master-key requests, DNS exfiltration, shadow credentials, DCSync, NetSync, diamond ticket, CVE-2025-33073 (most of these arrived with MDI's Oct 2026 alert update).
+
+Retired by MDI at the end of Nov 2026, and picked up here: *Remote code execution attempt* (now covered by sequence 17 on DCs) and *Suspected identity theft (pass-the-hash)* (Microsoft points to Defender for Endpoint; the coverage tile shows which DCs lack it).
 
 ---
 
@@ -236,23 +238,42 @@ IdentityQueryEvents
 
 ---
 
-## Threat-actor sequences (Microsoft Threat Intelligence, Mar–Sep 2026)
+## Threat-actor sequences (Microsoft Threat Intelligence, Mar–Nov 2026)
 
-Microsoft's 2026 incident write-ups show that the individual steps are often familiar; what's distinctive is the **order** and the **host** they run on. MDI and MDE already alert on many single steps (password spray, Kerberoasting, remote code execution on a DC, suspicious service creation, NTLM relay, Defender-disabling GPOs, suspicious Entra Connect authentication), so those were left alone. The rules below stitch the steps together so the story arrives as one alert.
+Microsoft's 2026 incident write-ups show that the individual steps are often familiar; what's distinctive is the **order** and the **host** they run on. MDI and MDE already alert on many single steps (password spray, Kerberoasting, suspicious service creation, NTLM relay, Defender-disabling GPOs, suspicious Entra Connect authentication, AD CS ESC1/ESC8 abuse), so those were left alone. The rules below stitch the steps together so the story arrives as one alert.
 
 | # | Sequence | Reported by Microsoft for | Detection | Telemetry |
 |---|---|---|---|---|
-| 13 | RMM or tunnel tool (MeshAgent, Atera, Splashtop, ScreenConnect, AnyDesk, SimpleHelp, cloudflared, ngrok…) on a DC → NTDS.dit / hive extraction within 24h | Storm-2570 (Sep 2026); Storm-1175 / Medusa (Apr 2026) | `13-rmm-or-tunnel-on-dc-then-ntds.kql` (High) | `DeviceProcessEvents` |
+| 13 | RMM or tunnel tool (MeshAgent, Atera, Splashtop, ScreenConnect, AnyDesk, SimpleHelp, cloudflared, ngrok…) or a silent ScreenConnect client install on a DC → NTDS.dit / hive extraction within 24h. Approved RMM is matched by instance/relay, not product name | Storm-2570 (Sep 2026); Storm-1175 / Medusa (Apr 2026); SCKit (Nov 2026) | `13-rmm-or-tunnel-on-dc-then-ntds.kql` (High) | `DeviceProcessEvents` |
 | 14 | Scheduled task created on a DC → ntdsutil / makecab / archiver runs → task deleted within 15 min | Domain-compromise case (Apr 2026); high-value-asset protection (Mar 2026) | `14-hit-and-run-scheduled-task-on-dc.kql` (High) | `DeviceEvents`, `DeviceProcessEvents` |
 | 15 | GPO change → executable/script **and** ScheduledTasks.xml / Registry.pol / scripts.ini written to that policy's SYSVOL folder within 30 min | GPO-based ransomware case (Mar 2026); Storm-1175 (Apr 2026) | `15-gpo-deployment-chain.kql` (High) | `IdentityDirectoryEvents`, `DeviceFileEvents` |
 | 16 | Privileged / high-criticality account's password reset by a different, non-approved account → that account signs in within 24h | Domain-compromise case (Apr 2026) | `16-privileged-password-reset-then-use.kql` (High) | `IdentityDirectoryEvents`, `IdentityLogonEvents`, `IdentityInfo` |
-| 17 | wmiexec / atexec / psexec / smbexec / WinRM execution on an Entra Connect or Cloud Sync server | Domain-compromise case (Apr 2026); high-value-asset protection (Mar 2026) | `17-remote-exec-into-entra-connect.kql` (High) | `DeviceProcessEvents` |
+| 17 | wmiexec / atexec / psexec / smbexec / DCOM (MMC20) / WinRM execution on a DC or an Entra Connect / Cloud Sync server. Also stands in for MDI's retired *Remote code execution attempt* alert | Domain-compromise case (Apr 2026); high-value-asset protection (Mar 2026) | `17-remote-exec-into-dc-or-entra-connect.kql` (High) | `DeviceProcessEvents` |
 | 18 | Defender tampering on a DC (registry, `Set/Add-MpPreference`, `sc stop WinDefend`) → PsExec `@hostlist`, PDQ or forced remote GPUpdate from that DC within 2h | Storm-2570 (Sep 2026); Storm-1175 (Apr 2026) | `18-defender-tamper-on-dc-then-mass-deploy.kql` (High) | `DeviceRegistryEvents`, `DeviceProcessEvents` |
-| 19 | Quick Assist / silent MSI from PowerShell / Node.js in AppData on a workstation → `net … /domain`, nltest, ADSI recon or WinRM to a DC/Tier-0 host within 4h | Teams IT-support impersonation campaign (Sep 2026) | `19-helpdesk-remote-session-to-tier0-winrm.kql` (Medium) | `DeviceProcessEvents`, `DeviceNetworkEvents` |
+| 19 | Quick Assist / silent MSI from PowerShell / portable Node, Bun, Python or Java runtime (renamed or not) in a user-profile folder on a workstation → `net … /domain`, nltest, ADSI or certificate-template recon, LDAPS to a DC, AD CS Web Enrollment, or WinRM to a DC/Tier-0 host within 4h | Teams IT-support impersonation campaign (Sep 2026); help-desk-to-AD CS intrusions (Oct 2026) | `19-helpdesk-remote-session-to-tier0-winrm.kql` (Medium) | `DeviceProcessEvents`, `DeviceNetworkEvents` |
 
-**Dashboard additions:** an *AD kill-chain progression* tile that flags any account reaching 3+ stages in a week (heavy recon, resetting other accounts' passwords, group changes, GPO edits, remote logons to DCs), plus tiles for RMM/tunnel tools on Tier 0, privileged password resets by actor, and inbound WinRM/RDP to Tier 0 by source.
+**Dashboard additions:** an *AD kill-chain progression* tile that flags any account reaching 3+ stages in a week (heavy recon, resetting other accounts' passwords, group changes, GPO edits, remote logons to DCs, MDI AD CS alerts), plus tiles for RMM/tunnel tools on Tier 0 (with a *MultipleInstances* flag for SCKit-style second clients), privileged password resets by actor, and inbound WinRM/RDP to Tier 0 by source.
 
 **Caveats:** some command details in the Microsoft posts appear only in screenshots, so the string matches are deliberately broad. Sequence 14 assumes MDE emits `ScheduledTaskCreated`/`ScheduledTaskDeleted` on your DCs. Sequence 16 relies on `IdentityInfo` criticality or tags being populated.
+
+---
+
+## December 2026 refresh
+
+What changed since the October release, and why:
+
+| Change | Trigger | Where |
+|---|---|---|
+| Sequence 17 now covers **domain controllers** as well as Entra Connect, adds DCOM (MMC20) and an `ApprovedRemoteAdmins` list for WinRM | MDI retired *Remote code execution attempt* at the end of Nov 2026 and recommends a custom detection instead | `17-remote-exec-into-dc-or-entra-connect.kql` (renamed from `17-remote-exec-into-entra-connect.kql`) |
+| Sequence 13 matches approved RMM by **instance ID / relay host** and flags silent `ScreenConnect.ClientSetup.msi` installs | SCKit (Microsoft Threat Intelligence, 13 Nov 2026) installs a second ScreenConnect client that reports to the attacker's instance, so a product-name allow-list waves it through | `13-rmm-or-tunnel-on-dc-then-ntds.kql`, hunting 21 |
+| Sequence 19 recognises portable **Bun, Python and Java** runtimes (including renamed ones, via the original file name) and adds **LDAPS to a DC** and **AD CS Web Enrollment** as follow-on steps | Help-desk impersonation → ESC1/ESC8 intrusions (Microsoft Threat Intelligence, 30 Oct 2026). MDI's new ESC1/ESC8 alerts handle the certificate abuse; this rule links it back to the remote session | `19-helpdesk-remote-session-to-tier0-winrm.kql` |
+| **24 – sMSA link hijack (CVE-2026-118148)**: `msDS-HostServiceAccount` written by a non-approved account, or an SPN change right after the same account renamed/created a computer | Patched 10 Nov 2026, rated *Exploitation More Likely*; public proof of concept 3 Dec 2026. No matching MDI alert at the time of writing | `24-smsa-link-hijack-cve-2026-118148.kql` (High) |
+| **25 – RC4 explicitly re-enabled** on an account (`msDS-SupportedEncryptionTypes` gains the RC4 bit) | Since the Apr/Jul 2026 Kerberos hardening (CVE-2026-20833, KB5073381) DCs default to AES-only, so an explicit RC4 opt-in is either a documented exception or groundwork for RC4 Kerberoasting | `25-rc4-explicitly-enabled.kql` (Medium) |
+| Kill-chain tile gains stage 6: **MDI AD CS / certificate alerts** for the same account | Oct 2026 MDI alert additions; Oct 30 intrusions went from help-desk session to certificates to DCSync | hunting 20, workbook tile 6 |
+| **Coverage tile**: DCs and identity servers with no recent Defender for Endpoint telemetry | Sensor v3.x activation without Defender for Endpoint went GA in Oct 2026; MDI also retired its pass-the-hash alert in favour of MDE | hunting 24, workbook tile 10 |
+| **Windows Server tiles (Sentinel only)**: KDCSVC events 201–209 and the DC `Microsoft-Windows-NTLM/Operational` log (events 4020–4033) | RC4 enforcement since Jul 2026; the Oct 2026 update blocks NTLMv1-derived credentials (BlockNtlmv1SSO) and backports enhanced NTLM auditing to Server 2019/2022 DCs. Neither log is in MDI/MDE tables, so collect them with the Azure Monitor Agent | hunting 25–26, workbook tiles 11–12 |
+
+**Also worth knowing (no rule built):** the NemesIIS ASP.NET RCE (CVE-2026-142748) and IIS bypass (CVE-2026-105519) from December are internet-facing web-server issues that Defender for Endpoint already detects. They matter here only if AD CS Web Enrollment or Exchange is reachable from the internet, so patch those first. NTLM disablement by default is planned for the next major Windows release; tiles 3, 11b and 12 show what still depends on it.
 
 ---
 
@@ -264,30 +285,32 @@ The inline KQL above shows the approach. The deployable, hardened versions are s
 |---|---|
 | `detections\01a…12-optional….kql` | 14 custom-detection queries for items 1–10, plus optional item 12. Each projects `Timestamp`, `ReportId` and the entity columns. |
 | `detections\13…19-*.kql` | 7 sequence detections based on Microsoft Threat Intelligence reporting (see *Threat-actor sequences* above). |
+| `detections\24…25-*.kql` | 2 detections from the December 2026 refresh: sMSA link hijack (CVE-2026-118148) and RC4 explicitly re-enabled. |
 | `detections\rules.json` | Rule metadata: title, severity, MITRE technique, entity mapping, recommended actions. Rule 12 has `"deploy": false`. |
-| `Deploy-CustomDetections.ps1` | Creates the rules through Microsoft Graph (`/beta/security/rules/detectionRules`, scope `CustomDetection.ReadWrite.All`). |
+| `Deploy-CustomDetections.ps1` | Creates the rules through Microsoft Graph (`/beta/security/rules/detectionRules`, scope `CustomDetection.ReadWrite.All`). Matches existing rules by number and updates them in place with `-UpdateExisting`. |
 | `Export-Html.ps1` | Exports this write-up, every detection, hunting query and workbook tile to one self-contained HTML file (`export\mdi-freshness.html`). |
-| `dashboards\AD-Gap-Workbook.json` | Sentinel workbook with posture tiles for items 11, 12, 3 (NTLM downgrade) and 4 (edge-account activity), plus four sequence tiles (kill-chain progression, RMM on Tier 0, privileged resets by actor, WinRM/RDP into Tier 0). |
+| `dashboards\AD-Gap-Workbook.json` | Sentinel workbook with posture tiles for items 11, 12, 3 (NTLM downgrade) and 4 (edge-account activity), plus four sequence tiles (kill-chain progression, RMM on Tier 0, privileged resets by actor, WinRM/RDP into Tier 0), a Defender for Endpoint coverage tile and two Windows Server tiles (KDCSVC RC4 events, enhanced NTLM auditing). |
 | `dashboards\hunting\*.kql` | The same dashboard tiles as Advanced Hunting queries, plus Query 0 (discovery) and a ResetNightmare follow-up hunt. |
 
 **Steps**
 1. Run `dashboards\hunting\00-discover-action-types.kql` and adjust the string matches to the values your tenant actually emits.
-2. Fill in every `// TUNE` list: GpoAdmins, EdgeAccounts/EdgeIPs, ApprovedJoiners, KnownDelegationTargets, TrustAccounts, ExtraDCs (optional), ApprovedReaders (rule 12), ApprovedRmm, ApprovedResetters, ExtraEntraConnect and TierZeroExtra.
+2. Fill in every `// TUNE` list: GpoAdmins, EdgeAccounts/EdgeIPs, ApprovedJoiners, KnownDelegationTargets, TrustAccounts, ExtraDCs (optional), ApprovedReaders (rule 12), ApprovedRmm (now instance IDs or relay hosts, not binary names), ApprovedResetters, ExtraEntraConnect, ApprovedRemoteAdmins, TierZeroExtra, CertAuthorities, ApprovedMsaAdmins, ApprovedRc4Accounts and ExtraIdentityServers (coverage tile).
 3. Run each query in Advanced Hunting over 30 days, replacing `ago(1h)` with `ago(30d)`, and tune out the noise.
-4. Run `.\Deploy-CustomDetections.ps1 -WhatIf`. Then run `.\Deploy-CustomDetections.ps1`, which creates the rules disabled. Add `-Enable` to create them enabled and `-IncludeOptional` to include rule 12. Rules that already exist with the same display name are skipped.
+4. Run `.\Deploy-CustomDetections.ps1 -WhatIf`. Then run `.\Deploy-CustomDetections.ps1`, which creates the rules disabled. Add `-Enable` to create them enabled and `-IncludeOptional` to include rule 12. Rules that already exist are matched by number (so the older "AD Gap N" names count too) and skipped; add `-UpdateExisting` to update their name, query and alert template in place.
 5. Import the workbook in Sentinel (Workbooks → Add → Advanced editor → paste the JSON). This needs the Defender XDR connector to stream the Identity* tables. Without Sentinel, save the `dashboards\hunting` queries as shared Advanced Hunting queries instead.
 
-**Validation status:** all 43 queries (21 detections, 12 hunting queries, 10 workbook tiles) parse cleanly with Kusto.Language against an Identity*/Device* schema. The deploy script's `-WhatIf -IncludeOptional` run builds all 21 payloads. None of this has been run against a live tenant.
+**Validation status:** all 51 queries (23 detections, 15 hunting queries, 13 workbook tiles) parse cleanly with Kusto.Language against an Identity*/Device*/Alert*/Event schema. The deploy script's `-WhatIf -IncludeOptional` run builds all 23 payloads. None of this has been run against a live tenant.
 
 ## Deployment notes
 
 - Custom detections in Defender XDR require `Timestamp`, `ReportId` and an entity column (`AccountName`/`DeviceName`) – all queries above project them. Use 1h frequency with `ago(1h)` lookback.
-- Requires sensor v3.x on DCs, AD CS and AD FS servers, with automatic Windows auditing (including 5136 for directory changes) and Enhanced RPC auditing enabled.
+- Requires sensor v3.x on DCs, AD CS and AD FS servers, with automatic Windows auditing (including 5136 for directory changes) and RPC auditing enabled. Since Aug–Oct 2026 MDI turns both on automatically for v3.x sensors unless you opted out.
+- Sequences 13, 14, 17, 18 and 19 also need Defender for Endpoint on the DCs and identity servers. Sensor v3.x can now be activated without it, so check the coverage tile.
 - For dashboards, the Defender XDR custom-detection/advanced-hunting results can be pinned to a Sentinel workbook or Power BI via the `IdentityDirectoryEvents`/`IdentityLogonEvents` tables in Sentinel.
 
 ## Sources
 
-- MDI alerts: learn.microsoft.com/defender-for-identity/alerts-overview, alerts-mdi-classic, alerts-xdr; What’s new (Apr–Oct 2026)
+- MDI alerts: learn.microsoft.com/defender-for-identity/alerts-overview, alerts-mdi-classic, alerts-xdr; What’s new (Apr–Nov 2026), including the Oct 2026 alert additions and the Nov 2026 alert retirements
 - CISA/ASD et al., *Detecting and mitigating Active Directory compromises* (Sep 2026 update)
 - Kaspersky GERT, *Group Policy hijacked: PAYLOAD ransomware weaponizes AD GPO* (securelist.com, 21 Sep 2026)
 - Semperis, *Identity Crisis: KerberLoss (CVE-2026-25177) and ResetNightmare (CVE-2026-27912)* (5 Aug 2026); Forestall ResetNightmare detection guide (7 Aug 2026)
@@ -300,3 +323,10 @@ The inline KQL above shows the approach. The deployable, hardened versions are s
 - Microsoft Threat Intelligence, *Storm-1175 focuses gaze on vulnerable web-facing assets in high-tempo Medusa ransomware operations* (6 Apr 2026) – https://www.microsoft.com/en-us/security/blog/2026/04/06/storm-1175-focuses-gaze-on-vulnerable-web-facing-assets-in-high-tempo-medusa-ransomware-operations/
 - Microsoft Security, *How Microsoft Defender protects high-value assets* (27 Mar 2026) – https://www.microsoft.com/en-us/security/blog/2026/03/27/microsoft-defender-protects-high-value-assets/
 - Microsoft Security, *Case study: predictive shielding – Defender stopped GPO-based ransomware before it started* (23 Mar 2026) – https://www.microsoft.com/en-us/security/blog/2026/03/23/case-study-predictive-shielding-defender-stopped-gpo-based-ransomware-before-started/
+- Microsoft Threat Intelligence, *From help desk impersonation to AD CS abuse: Investigating ESC1 and ESC8 intrusion paths* (30 Oct 2026) – https://www.microsoft.com/en-us/security/blog/2026/10/30/help-desk-impersonation-ad-cs-abuse-investigating-esc1-esc8-intrusion-paths/
+- Microsoft Threat Intelligence, *SCKit abuses ScreenConnect to deploy remote access and target technician sessions* (13 Nov 2026) – https://www.microsoft.com/en-us/security/blog/2026/11/13/sckit-abuses-screenconnect-deploy-remote-access-target-technician-sessions/
+- Microsoft Security, *Critical ASP.NET and IIS vulnerabilities: Exploitation, mitigation, and Microsoft guidance* (11 Dec 2026) – https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/
+- CVE-2026-118148 (AD DS sMSA link hijack): Microsoft Nov 10 2026 update; PoC summary – https://blog.themattaylor.com/vulnerabilities/windows-active-directory-cve-2026-118148/
+- Microsoft KB5073381, *How to manage Kerberos KDC usage of RC4 … CVE-2026-20833* – https://support.microsoft.com/en-us/servicing/os/windows/2025/11/how-to-manage-kerberos-kdc-usage-of-rc4-for-service-account-ticket-issuance-changes-related-to-cve-2
+- Microsoft Core Infrastructure and Security blog, *Bracing for BlockNtlmv1SSO* (23 Oct 2026) – https://techcommunity.microsoft.com/blog/coreinfrastructureandsecurityblog/bracing-for-blockntlmv1sso/4567273
+- Windows IT Pro blog, *Retiring NTLM: Frequently asked questions* (9 Sep 2026) – https://techcommunity.microsoft.com/blog/windows-itpro-blog/retiring-ntlm-frequently-asked-questions/4550522
